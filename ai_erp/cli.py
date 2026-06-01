@@ -1,19 +1,19 @@
-"""命令行入口： aierp <命令> [选项]
+"""Command-line entry point: aierp <command> [options]
 
-数据来源（三选一，按优先级）：
-  --dataset FILE        直接读预处理好的 JSON（含 sessions + commits）
-  --claude-dir DIR + --repo DIR ...   从真实 Claude 日志 + Git 仓库现采
-  --demo                用内置示例数据（无需任何真实数据即可体验）
+Data source (pick one, by priority):
+  --dataset FILE        read a pre-built JSON (sessions + commits)
+  --claude-dir DIR + --repo DIR ...   collect live from Claude logs + Git repos
+  --demo                use the bundled sample data (try it with no real data)
 
-命令：
-  summary    投入↔产出总览          (需求 1a)
-  zoom       Zoom In/Out 分层钻取    (需求 1c)
-  flag       标出完全没价值的任务     (零价值标记)
-  optimize   高消耗任务优化建议       (需求 2)
-  tier       难度分级 + 降配建议      (需求 3a)
-  abtest     日常任务 A/B 测试        (需求 3b)
-  all        一次性输出全部报表
-  ingest     采集并导出为 dataset JSON（便于复用/CI）
+Commands:
+  summary    cost <-> outcome overview        (req 1a)
+  zoom       Zoom In/Out by level             (req 1c)
+  flag       tasks with no recorded outcome   (review target)
+  optimize   suggestions for costly tasks     (req 2)
+  tier       difficulty tiering + downgrade   (req 3a)
+  abtest     A/B test routine tasks           (req 3b)
+  all        print every report at once
+  ingest     collect and export a dataset JSON (reuse / CI)
 """
 from __future__ import annotations
 
@@ -38,14 +38,15 @@ SAMPLE = Path(__file__).resolve().parent.parent / "examples" / "sample_dataset.j
 def _load_dataset(args) -> Dataset:
     if getattr(args, "demo", False) or (not args.dataset and not args.claude_dir):
         if not SAMPLE.exists():
-            print("找不到示例数据，请用 --dataset 指定，或先生成示例。", file=sys.stderr)
+            print("No sample data found. Pass --dataset, or generate the sample first.",
+                  file=sys.stderr)
             sys.exit(2)
         return Dataset.from_dict(json.loads(SAMPLE.read_text(encoding="utf-8")))
 
     if args.dataset:
         return Dataset.from_dict(json.loads(Path(args.dataset).read_text(encoding="utf-8")))
 
-    # 现采：Claude 日志 + 若干 git 仓库
+    # Live collection: Claude logs + one or more git repos.
     sessions = load_sessions_from_dir(
         Path(args.claude_dir) if args.claude_dir else None,
         project=args.project,
@@ -60,38 +61,39 @@ def _load_dataset(args) -> Dataset:
 
 
 def _add_source_args(p: argparse.ArgumentParser) -> None:
-    p.add_argument("--dataset", help="预处理好的 dataset JSON")
-    p.add_argument("--demo", action="store_true", help="使用内置示例数据")
-    p.add_argument("--claude-dir", help="Claude 日志目录(默认 ~/.claude/projects)")
-    p.add_argument("--repo", action="append", help="git 仓库路径(可多次)")
-    p.add_argument("--commits-json", action="append", help="预导出的 commits JSON(可多次)")
-    p.add_argument("--project", help="只看某个项目(子串匹配)")
-    p.add_argument("--since", help="git 时间范围, 如 '30 days ago'")
-    p.add_argument("--author", help="git 作者过滤")
-    p.add_argument("--json", action="store_true", help="以 JSON 输出(部分命令支持)")
+    p.add_argument("--dataset", help="pre-built dataset JSON")
+    p.add_argument("--demo", action="store_true", help="use the bundled sample data")
+    p.add_argument("--claude-dir", help="Claude log dir (default ~/.claude/projects)")
+    p.add_argument("--repo", action="append", help="git repo path (repeatable)")
+    p.add_argument("--commits-json", action="append", help="pre-exported commits JSON (repeatable)")
+    p.add_argument("--project", help="only this project (substring match)")
+    p.add_argument("--since", help="git time range, e.g. '30 days ago'")
+    p.add_argument("--author", help="git author filter")
+    p.add_argument("--json", action="store_true", help="JSON output (where supported)")
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="aierp", description="AI ERP · 把 token maxing 变成 ROI maxing")
+    p = argparse.ArgumentParser(prog="aierp",
+                                description="AI ERP · move from token maxing to ROI maxing")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     for name in ["summary", "flag", "optimize", "tier", "abtest", "all"]:
         sp = sub.add_parser(name)
         _add_source_args(sp)
-        if name in ("optimize",):
-            sp.add_argument("--top", type=int, default=10, help="分析前 N 个高消耗任务")
+        if name == "optimize":
+            sp.add_argument("--top", type=int, default=10, help="analyze the top N costly tasks")
         if name == "abtest":
-            sp.add_argument("--min-size", type=int, default=4, help="每组最小样本量")
+            sp.add_argument("--min-size", type=int, default=4, help="min samples per group")
 
     zp = sub.add_parser("zoom")
     _add_source_args(zp)
     zp.add_argument("--level", default="project",
                     choices=["portfolio", "project", "task", "session"])
-    zp.add_argument("--into", help="Zoom In 到某个项目(子串匹配)")
+    zp.add_argument("--into", help="Zoom In to a project (substring match)")
 
     ip = sub.add_parser("ingest")
     _add_source_args(ip)
-    ip.add_argument("-o", "--out", required=True, help="导出 dataset JSON 路径")
+    ip.add_argument("-o", "--out", required=True, help="output dataset JSON path")
 
     return p
 
@@ -103,7 +105,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         ds = _load_dataset(args)
         Path(args.out).write_text(
             json.dumps(ds.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
-        print(f"已导出 {len(ds.sessions)} 个会话 / {len(ds.commits)} 个提交 -> {args.out}")
+        print(f"Exported {len(ds.sessions)} sessions / {len(ds.commits)} commits -> {args.out}")
         return 0
 
     dataset = _load_dataset(args)

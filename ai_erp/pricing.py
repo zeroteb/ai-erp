@@ -1,10 +1,11 @@
-"""模型定价表 + token -> 美元的换算。
+"""Model pricing table + token -> USD conversion.
 
-价格单位：美元 / 每百万 token (per MTok)。
-表格可被覆盖（企业自有折扣价），用 set_pricing() 注入即可。
+Unit: USD per million tokens (per MTok). The table can be overridden with your
+own negotiated rates via set_pricing().
 
-注意：这里的价格是公开参考价的近似值，仅用于横向比较与 ROI 估算，
-不作为账单依据。需要精确账单请接入官方计费 API 后替换本表。
+Note: these are approximations of public reference prices, used only for
+cross-task comparison and cost estimates — not for billing. For exact billing,
+plug in the official billing API and replace this table.
 """
 from __future__ import annotations
 
@@ -14,29 +15,29 @@ from typing import Dict, Optional
 
 @dataclass(frozen=True)
 class ModelPrice:
-    """单个模型的四种 token 单价（USD / MTok）。"""
+    """Per-token unit prices for one model (USD / MTok)."""
     input: float
     output: float
     cache_write: float  # cache_creation_input_tokens
     cache_read: float   # cache_read_input_tokens
 
     def tier(self) -> str:
-        """按 output 单价粗分档：用来判断"贵/便宜"。"""
+        """Rough tier by output price — used to judge "expensive vs cheap"."""
         if self.output >= 50:
-            return "premium"   # Opus 级
+            return "premium"   # Opus-class
         if self.output >= 8:
-            return "standard"  # Sonnet 级
-        return "economy"       # Haiku 级
+            return "standard"  # Sonnet-class
+        return "economy"       # Haiku-class
 
 
-# 参考价（USD / MTok）。键是匹配模型名用的子串（小写）。
+# Reference prices (USD / MTok). Keys are lowercase substrings to match model names.
 _DEFAULT_PRICING: Dict[str, ModelPrice] = {
     "opus":   ModelPrice(input=15.0, output=75.0, cache_write=18.75, cache_read=1.50),
     "sonnet": ModelPrice(input=3.0,  output=15.0, cache_write=3.75,  cache_read=0.30),
     "haiku":  ModelPrice(input=0.80, output=4.0,  cache_write=1.0,   cache_read=0.08),
 }
 
-# 同档位里"更便宜的下一档"，供降配建议使用。
+# The next cheaper tier within the same family, for downgrade suggestions.
 DOWNGRADE_PATH = {
     "premium": "sonnet",
     "standard": "haiku",
@@ -45,12 +46,12 @@ DOWNGRADE_PATH = {
 
 _pricing: Dict[str, ModelPrice] = dict(_DEFAULT_PRICING)
 
-# 未知模型时的兜底（按 standard 估算，避免低估成本）。
+# Fallback for unknown models (priced as standard to avoid under-counting cost).
 _FALLBACK = ModelPrice(input=3.0, output=15.0, cache_write=3.75, cache_read=0.30)
 
 
 def set_pricing(table: Dict[str, ModelPrice]) -> None:
-    """整体替换定价表（企业自有价）。"""
+    """Replace the whole pricing table (e.g. your negotiated rates)."""
     global _pricing
     _pricing = dict(table)
 
@@ -60,7 +61,7 @@ def get_pricing() -> Dict[str, ModelPrice]:
 
 
 def price_for(model: str) -> ModelPrice:
-    """按模型名做子串匹配，拿到单价；匹配不到走兜底价。"""
+    """Substring-match the model name to a price; fall back if no match."""
     name = (model or "").lower()
     for key, price in _pricing.items():
         if key in name:
@@ -75,7 +76,7 @@ def cost_usd(
     cache_write_tokens: int = 0,
     cache_read_tokens: int = 0,
 ) -> float:
-    """把一次调用的各类 token 折算成美元。"""
+    """Convert one call's token counts into USD."""
     p = price_for(model)
     return (
         input_tokens * p.input
@@ -90,5 +91,5 @@ def model_tier(model: str) -> str:
 
 
 def cheaper_alternative(model: str) -> Optional[str]:
-    """返回下一档更便宜模型的名字（如 opus -> sonnet）。已是最便宜则 None。"""
+    """Name of the next cheaper tier (e.g. opus -> sonnet). None if already cheapest."""
     return DOWNGRADE_PATH.get(model_tier(model))

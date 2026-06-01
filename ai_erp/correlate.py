@@ -1,9 +1,10 @@
-"""把 Session 和 Commit 关联成 Task —— ROI 计算的最小单元。
+"""Link Sessions to Commits to build Tasks — the unit we attach outcome to.
 
-这是 1(a)"投入/成本 ↔ 实际产出"关系的落点。关联优先级：
-  1) 显式标识：commit trailer 的 session_id / session 的 task_id 对得上 -> 强关联
-  2) 时间窗 + 项目：提交时间落在某会话窗口内、且项目一致 -> 弱关联
-没有任何提交命中的会话，照样建成 Task（它就是后面要被标"零价值"的重点对象）。
+This is where "input/cost" meets "actual result". Linking priority:
+  1) Explicit id: a commit trailer's session_id matches a session id/task_id -> strong
+  2) Time window + project: a commit falls inside a session's window, same project -> weak
+Sessions with no matching commit still become Tasks (those are exactly the ones
+that may later be flagged as "no recorded outcome").
 """
 from __future__ import annotations
 
@@ -21,7 +22,7 @@ def correlate(dataset: Dataset, grace_min: int = 30) -> List[Task]:
     sessions = dataset.sessions
     commits = dataset.commits
 
-    # 会话索引：按显式 id 和按项目分组
+    # Session indexes: by explicit id and grouped by project.
     by_explicit: Dict[str, Session] = {}
     by_project: Dict[str, List[Session]] = defaultdict(list)
     for s in sessions:
@@ -31,12 +32,12 @@ def correlate(dataset: Dataset, grace_min: int = 30) -> List[Task]:
 
     assigned_commit: Dict[str, Session] = {}  # commit.sha -> session
 
-    # 第一轮：显式标识强关联
+    # Pass 1: strong link via explicit ids.
     for c in commits:
         if c.session_id and c.session_id in by_explicit:
             assigned_commit[c.sha] = by_explicit[c.session_id]
 
-    # 第二轮：时间窗 + 项目 弱关联
+    # Pass 2: weak link via time window + project.
     for c in commits:
         if c.sha in assigned_commit:
             continue
@@ -44,20 +45,20 @@ def correlate(dataset: Dataset, grace_min: int = 30) -> List[Task]:
         best = None
         for s in candidates:
             if within(c.timestamp, s.start, s.end, grace_min):
-                # 取窗口结束时间最接近提交的会话
+                # Prefer the session whose window ends closest to the commit.
                 if best is None or (s.end and best.end and s.end >= best.end):
                     best = s
         if best is not None:
             assigned_commit[c.sha] = best
 
-    # 按会话聚合提交
+    # Aggregate commits per session.
     commits_by_session: Dict[str, List[Commit]] = defaultdict(list)
     for c in commits:
         s = assigned_commit.get(c.sha)
         if s is not None:
             commits_by_session[s.session_id].append(c)
 
-    # 一个会话 = 一个 Task（MVP 粒度）；带 task_id 的同 id 会话合并
+    # One session = one Task (MVP granularity); sessions sharing a task_id merge.
     grouped: Dict[str, List[Session]] = defaultdict(list)
     for s in sessions:
         key = s.task_id or s.session_id
@@ -68,7 +69,7 @@ def correlate(dataset: Dataset, grace_min: int = 30) -> List[Task]:
         project = _project_key(sess_list[0])
         title = next((s.task_title for s in sess_list if s.task_title), None)
         if not title:
-            # 用第一条 user prompt 的首行当标题
+            # Fall back to the first line of the first user prompt.
             for s in sess_list:
                 if s.user_prompts:
                     title = s.user_prompts[0].splitlines()[0][:80]
@@ -87,8 +88,8 @@ def correlate(dataset: Dataset, grace_min: int = 30) -> List[Task]:
             commits=task_commits,
         ))
 
-    # 未关联到任何会话的"孤儿提交"也别丢：归到对应项目一个汇总任务，
-    # 这样产出侧总账是平的（避免低估 ROI）。
+    # Don't drop "orphan" commits that matched no session: roll them up per project
+    # so the outcome side stays balanced (a human commit or a logging gap).
     orphan = [c for c in commits if c.sha not in assigned_commit]
     by_proj_orphan: Dict[str, List[Commit]] = defaultdict(list)
     for c in orphan:
@@ -96,11 +97,11 @@ def correlate(dataset: Dataset, grace_min: int = 30) -> List[Task]:
     for proj, clist in by_proj_orphan.items():
         tasks.append(Task(
             id=make_task_id("orphan", proj),
-            title=f"[未关联会话的提交] {proj}",
+            title=f"[commits with no linked session] {proj}",
             project=proj,
             sessions=[],
             commits=clist,
-            notes=["这些提交没匹配到 AI 会话，可能是人工提交或日志缺失。"],
+            notes=["These commits matched no AI session — likely manual work or a logging gap."],
         ))
 
     return tasks

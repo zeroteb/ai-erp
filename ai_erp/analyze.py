@@ -1,25 +1,23 @@
-"""分析流水线：把 Dataset 跑成已标注好的 Task 列表。
+"""Analysis pipeline: turn a Dataset into a list of annotated Tasks.
 
-顺序固定：关联 -> 价值评分 -> 难度分级 -> 价值判定。
-后续所有报表（zoom / optimize / tiering / abtest / valuecheck）都吃这批 Task。
+Fixed order: correlate -> grade difficulty -> classify outcome.
+Every downstream report (zoom / optimize / tiering / abtest / flag) consumes
+these Tasks. Note there is no value/ROI step — we annotate outcome context only.
 """
 from __future__ import annotations
 
 from typing import List
 
 from .correlate import correlate
-from .metrics import ValueWeights, annotate_value
 from .models import Dataset, Task
+from .outcomes import OutcomePolicy, annotate_outcomes
 from .tiering import annotate_difficulty
-from .valuecheck import ValuePolicy, annotate_verdicts
 
 
 def analyze(dataset: Dataset,
-            weights: ValueWeights = None,
-            policy: ValuePolicy = None,
+            policy: OutcomePolicy = None,
             grace_min: int = 30) -> List[Task]:
     tasks = correlate(dataset, grace_min=grace_min)
-    annotate_value(tasks, weights or ValueWeights())
     annotate_difficulty(tasks)
-    annotate_verdicts(tasks, policy or ValuePolicy())
+    annotate_outcomes(tasks, policy or OutcomePolicy())
     return tasks

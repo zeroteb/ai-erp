@@ -1,118 +1,125 @@
 # ai-erp
 
-> 把 AI 编程从 **「token maxing」** 转成 **「ROI maxing」**。
+> Move AI-assisted engineering from **"token maxing"** to **"ROI maxing"**.
 >
-> 不要只问「烧了多少 token」，要问「每一块钱 token 到底产出了多少价值」。
+> Don't just ask "how many tokens did we burn?" — ask "what did each dollar of
+> tokens actually produce?"
 
-`ai-erp` 把 **Claude Code 的会话日志（成本侧）** 和 **Git 提交（产出侧）** 关联起来，
-算出每个任务的投入产出比（ROI），自动标出**完全没价值的任务**，给出**成本优化建议**、
-**模型降配建议**和**日常任务的 A/B 测试**结论。纯标准库实现，开箱即用。
+`ai-erp` links **Claude Code session logs** (the cost side) to **Git commits**
+(the outcome side), so for every task you can see the cost next to what it
+produced. It surfaces **outcome context** and leaves the value call to you.
+
+### Why no "value score"?
+
+This tool deliberately **does not compute a value or ROI score**. A refactor
+that was later reverted, an exploration that informed a decision, or a two-line
+fix to a nasty bug can all be valuable in ways a number can't capture. Scoring
+them would punish exactly the work that's often worth the most. Instead we
+report the facts — cost, commits landed, lines changed, reverts, no-outcome
+spend — and you judge. The only thing we single out for review is the clear-cut
+case: real spend that left **no recorded outcome at all** (and even then it's
+framed as "worth a look", not "worthless").
 
 ---
 
-## 30 秒上手
+## 30-second start
 
 ```bash
-# 用内置示例数据，一次性看全部报表（无需任何真实数据）
+# Use the bundled sample data — every report at once, no real data needed
 python -m ai_erp.cli all --demo
 
-# 或装成命令
+# Or install the command
 pip install -e .
 aierp all --demo
 ```
 
-接真实数据：
+Against real data:
 
 ```bash
-# Claude 日志(默认 ~/.claude/projects) + 你的若干 git 仓库
+# Claude logs (default ~/.claude/projects) + your git repos
 aierp summary --repo /path/to/repoA --repo /path/to/repoB --since "30 days ago"
 
-# 先采集成快照(便于 CI / 复用)，再分析
+# Snapshot first (handy for CI / reuse), then analyze
 aierp ingest -o snapshot.json --repo /path/to/repo
 aierp all --dataset snapshot.json
 ```
 
 ---
 
-## 功能 ↔ 命令对照
+## Features ↔ commands
 
-| 需求 | 命令 | 说明 |
+| Requirement | Command | What it does |
 |------|------|------|
-| **1a** 统计成本与产出的关系 | `aierp summary` | 总成本 / 总价值 / 组合 ROI / 浪费占比 / 可省金额 |
-| **1b** 用 Claude header / Git commit 生成摘要 | （自动）| 解析会话 `usage` + commit `--numstat`，按 `Session-Id:` trailer 强关联 |
-| **1c** 不同层级 Zoom In / Zoom Out | `aierp zoom` | `--level portfolio/project/task/session`；`--into <项目>` 钻取 |
-| **2** 分析高消耗任务并给优化建议 | `aierp optimize` | 缓存命中率低 / 输出过大 / 反复试探 / 零价值，每条都带可复制的改进 prompt |
-| **3a** 任务难度分级 + 能否用更便宜模型 | `aierp tier` | 客观信号打分分 T1–T4，低难度用贵模型则建议降配并估算省钱额 |
-| **3b** 日常/周期任务做 A/B 测试 | `aierp abtest` | 按任务类型归组，按模型档位拆 A/B，比较成本/价值/ROI 并给结论 |
-| **标记完全没价值的任务** | `aierp flag` | ⚫ ZERO_VALUE（烧钱无产出）/ 🔴 NEGATIVE（产出被回滚） |
+| **1a** Track cost vs actual results | `aierp summary` | Total cost, commits landed, no-outcome spend, outcome breakdown |
+| **1b** Summaries from Claude headers / Git commits | (automatic) | Parses session `usage` + commit `--numstat`, links via `Session-Id:` trailer |
+| **1c** Zoom In / Zoom Out at different levels | `aierp zoom` | `--level portfolio/project/task/session`; `--into <project>` to drill in |
+| **2** Analyze high-consumption tasks, suggest improvements | `aierp optimize` | Low cache hit / output blow-up / over-iteration / no-outcome, each with a paste-ready prompt |
+| **3a** Grade difficulty, judge cheaper models | `aierp tier` | Scores T1–T4 from objective signals; flags low difficulty on an expensive model and estimates savings |
+| **3b** A/B test routine tasks | `aierp abtest` | Groups recurring tasks, splits by model tier, compares cost per landed commit |
+| **Flag tasks with no recorded outcome** | `aierp flag` | ⚫ spend that produced nothing landed — surfaced for review |
 
 ---
 
-## 它是怎么判断「价值」的
+## How outcomes are classified
 
-价值是**代理指标**，口径完全透明、可调（见 `metrics.py` 的 `ValueWeights`）：
+Each task is labeled with a **factual** outcome — never a value judgment
+(`outcomes.py`):
 
-```
-value_score = 2.0 × 改动文件数
-            + 6.0 × log10(1 + 改动行数)     # 用 log 压缩，防止"刷行数"骗分
-            + 3.0 × 存活提交数
-            − 4.0 × 被回滚提交数
-ROI = value_score / cost_usd                 # 每美元价值点
-```
+| Outcome | Meaning |
+|---|---|
+| 🟢 `SHIPPED` | produced commits that are still in the tree |
+| 🔄 `REVERTED` | produced commits that were later reverted — neutral, refactors/experiments still have value |
+| ⚫ `NO_OUTPUT` | spent money and ran tools, but nothing landed — **the one thing we surface for review** |
+| 💬 `QA_ONLY` | no tool calls; a question/answer session (no code expected) |
+| · `NEGLIGIBLE` | spend below the floor; not worth analyzing |
 
-只统计 **存活的提交**（被 `revert` 的、纯抖动的不算）。
-
-**任务判定**（`valuecheck.py`）：
-
-- ⚫ **ZERO_VALUE** — 花了钱（≥ `cost_floor`）、有工具调用，却没有任何存活产出 → 重点要砍的对象
-- 🔴 **NEGATIVE** — 产出被回滚 / 纯抖动，越做越糟
-- 🟡 **LOW_VALUE** — 有产出但 ROI 落在后 25%
-- 🟢 **OK / HIGH_VALUE** — 正常 / 前 25%
-
-> 没烧 token 的任务（纯人工提交、独立 revert）不会被误判为浪费。
+The outcome context string is just facts, e.g.
+`$0.18 · 2 commit(s) landed (+460/-16, 9 files)` or
+`$3.43 · 38 tool calls · 0 commits landed`.
 
 ---
 
-## 架构
+## Architecture
 
 ```
 ai_erp/
-  pricing.py        模型定价表 + token→$ 换算（可注入企业自有价）
-  models.py         Session / Commit / Task / Dataset 数据模型
+  pricing.py        model pricing table + token→$ (override with your own rates)
+  models.py         Session / Commit / Task / Dataset / Outcome
   ingest/
-    claude_logs.py  解析 ~/.claude/projects/**/*.jsonl
-    git_commits.py  git log --numstat 解析 + revert/trailer 识别
-  correlate.py      会话 ↔ 提交 关联成 Task（显式 trailer 优先，其次时间窗）
-  metrics.py        价值评分 & ROI                      → 需求 1a
-  zoom.py           portfolio/project/task/session 分层  → 需求 1c
-  optimize.py       高消耗任务优化探针 + 改进 prompt      → 需求 2
-  tiering.py        难度分级 + 降配建议                  → 需求 3a
-  abtest.py         日常任务 A/B 测试                    → 需求 3b
-  valuecheck.py     零价值 / 负价值标记
-  analyze.py        流水线编排
-  report.py         终端 / Markdown 报表
-  cli.py            命令行入口
+    claude_logs.py  parse ~/.claude/projects/**/*.jsonl
+    git_commits.py  parse git log --numstat + revert/trailer detection
+  correlate.py      link sessions ↔ commits into Tasks (trailer first, then time window)
+  outcomes.py       factual outcome context + no-outcome flagging
+  zoom.py           portfolio/project/task/session levels       → req 1c
+  optimize.py       probes for costly tasks + improvement prompts → req 2
+  tiering.py        difficulty grading + downgrade suggestions    → req 3a
+  abtest.py         A/B testing for routine tasks                 → req 3b
+  analyze.py        pipeline orchestration
+  report.py         terminal / Markdown reports
+  cli.py            command-line entry point
 ```
 
-数据流：`ingest → correlate → metrics → tiering → valuecheck → (zoom / optimize / abtest) → report`
+Data flow: `ingest → correlate → tiering → outcomes → (zoom / optimize / abtest) → report`
 
 ---
 
-## 接入真实数据的两点说明
+## Two notes for real data
 
-1. **成本口径**：`pricing.py` 里是公开参考价的近似值，仅用于横向比较。需要精确账单
-   请用 `pricing.set_pricing()` 注入你的协议价。
-2. **关联准确度**：在 commit message 里加一行 `Session-Id: <会话id>`（或 `Task-Id:`）即可
-   做到提交与会话的**强关联**；没有 trailer 时退化为「同项目 + 时间窗」的弱关联。
+1. **Cost basis**: `pricing.py` holds approximations of public reference prices,
+   for cross-task comparison only. For exact figures, inject your negotiated
+   rates with `pricing.set_pricing()`.
+2. **Link accuracy**: add a `Session-Id: <id>` line (or `Task-Id:`) to your
+   commit messages for a **strong** session↔commit link. Without a trailer it
+   falls back to "same project + time window".
 
 ---
 
-## 开发
+## Development
 
 ```bash
 pip install -e ".[dev]"
 pytest -q
-python examples/generate_sample.py   # 重新生成示例数据
+python examples/generate_sample.py   # regenerate the sample data
 ```
 
-许可证见 [LICENSE](./LICENSE)。
+See [LICENSE](./LICENSE).

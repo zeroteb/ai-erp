@@ -1,10 +1,12 @@
-"""Zoom In / Zoom Out (1c)：在不同层级看 token 是否真在创造价值。
+"""Zoom In / Zoom Out (1c): inspect cost and outcome at different levels.
 
-层级： portfolio(全局) -> project(项目) -> task(任务) -> session(会话)
-- zoom_out：往上汇总，看大盘 ROI / 成本 / 价值 / 浪费占比
-- zoom_in：往下钻取，定位是哪个项目/任务/会话把钱烧掉了
+Levels: portfolio -> project -> task -> session
+- zoom_out: roll up to see the big picture (cost, landed commits, no-outcome spend)
+- zoom_in: drill down to find which project/task/session burned the budget
 
-每个节点都带统一的指标块（cost / value / roi / wasted），保证逐层口径一致、可对账。
+Each node carries the same factual block (cost / commits landed / no-outcome
+spend) so the numbers reconcile cleanly from one level to the next. No value or
+ROI score — just cost against what landed.
 """
 from __future__ import annotations
 
@@ -12,7 +14,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import List, Optional
 
-from .models import Task, Verdict
+from .models import Outcome, Task
 
 LEVELS = ["portfolio", "project", "task", "session"]
 
@@ -22,43 +24,44 @@ class Node:
     level: str
     name: str
     cost_usd: float = 0.0
-    value_score: float = 0.0
     tokens: int = 0
     n_tasks: int = 0
-    wasted_usd: float = 0.0       # 零价值/负价值任务的花费
-    verdict: Optional[str] = None
+    landed_commits: int = 0
+    no_outcome_usd: float = 0.0       # spend in tasks with no recorded outcome
+    outcome: Optional[str] = None
     children: List["Node"] = field(default_factory=list)
-    ref: object = None            # 关联的 Task（task 层用）
+    ref: object = None                # the linked Task (at task level)
 
     @property
-    def roi(self) -> float:
-        return round(self.value_score / self.cost_usd, 3) if self.cost_usd > 0 else 0.0
+    def cost_per_landed(self) -> float:
+        return round(self.cost_usd / self.landed_commits, 4) if self.landed_commits else float("inf")
 
     @property
-    def waste_ratio(self) -> float:
-        return round(self.wasted_usd / self.cost_usd, 3) if self.cost_usd > 0 else 0.0
+    def no_outcome_ratio(self) -> float:
+        return round(self.no_outcome_usd / self.cost_usd, 3) if self.cost_usd > 0 else 0.0
 
     def to_dict(self, depth: int = 99) -> dict:
+        cpl = self.cost_per_landed
         d = {
             "level": self.level,
             "name": self.name,
             "cost_usd": round(self.cost_usd, 4),
-            "value_score": round(self.value_score, 3),
-            "roi": self.roi,
             "tokens": self.tokens,
             "n_tasks": self.n_tasks,
-            "wasted_usd": round(self.wasted_usd, 4),
-            "waste_ratio": self.waste_ratio,
+            "landed_commits": self.landed_commits,
+            "cost_per_landed": None if cpl == float("inf") else cpl,
+            "no_outcome_usd": round(self.no_outcome_usd, 4),
+            "no_outcome_ratio": self.no_outcome_ratio,
         }
-        if self.verdict:
-            d["verdict"] = self.verdict
+        if self.outcome:
+            d["outcome"] = self.outcome
         if depth > 0 and self.children:
             d["children"] = [c.to_dict(depth - 1) for c in self.children]
         return d
 
 
-def _is_wasted(t: Task) -> bool:
-    return t.verdict in (Verdict.ZERO_VALUE, Verdict.NEGATIVE)
+def _no_outcome(t: Task) -> bool:
+    return t.outcome == Outcome.NO_OUTPUT
 
 
 def _task_node(t: Task) -> Node:
@@ -69,52 +72,51 @@ def _task_node(t: Task) -> Node:
     ]
     return Node(
         level="task", name=t.title[:60] or t.id, cost_usd=t.cost_usd,
-        value_score=t.value_score, tokens=t.total_tokens, n_tasks=1,
-        wasted_usd=t.cost_usd if _is_wasted(t) else 0.0,
-        verdict=t.verdict.value if t.verdict else None,
+        tokens=t.total_tokens, n_tasks=1, landed_commits=len(t.landed_commits),
+        no_outcome_usd=t.cost_usd if _no_outcome(t) else 0.0,
+        outcome=t.outcome.value if t.outcome else None,
         children=children, ref=t,
     )
 
 
 def build_tree(tasks: List[Task]) -> Node:
-    """构建 portfolio -> project -> task -> session 的完整树。"""
+    """Build the full portfolio -> project -> task -> session tree."""
     by_project = defaultdict(list)
     for t in tasks:
         by_project[t.project or "unknown"].append(t)
 
-    root = Node(level="portfolio", name="全部")
+    root = Node(level="portfolio", name="all")
     for proj, ptasks in sorted(by_project.items()):
         pnode = Node(level="project", name=proj)
         for t in sorted(ptasks, key=lambda x: x.cost_usd, reverse=True):
             tn = _task_node(t)
             pnode.children.append(tn)
             pnode.cost_usd += tn.cost_usd
-            pnode.value_score += tn.value_score
             pnode.tokens += tn.tokens
             pnode.n_tasks += 1
-            pnode.wasted_usd += tn.wasted_usd
+            pnode.landed_commits += tn.landed_commits
+            pnode.no_outcome_usd += tn.no_outcome_usd
         root.children.append(pnode)
         root.cost_usd += pnode.cost_usd
-        root.value_score += pnode.value_score
         root.tokens += pnode.tokens
         root.n_tasks += pnode.n_tasks
-        root.wasted_usd += pnode.wasted_usd
+        root.landed_commits += pnode.landed_commits
+        root.no_outcome_usd += pnode.no_outcome_usd
     return root
 
 
 def zoom_out(tasks: List[Task]) -> Node:
-    """最高层视角：只到 project 一层的大盘。"""
+    """Highest-level view: stop at the project level."""
     root = build_tree(tasks)
-    # 截断到 project：丢掉 task 子节点
     for p in root.children:
         p.children = []
     return root
 
 
 def zoom_in(tasks: List[Task], target: str) -> Optional[Node]:
-    """钻取到某个项目，展开其任务（再下一层是 session）。
+    """Drill into a project and expand its tasks (sessions one level below).
 
-    target 匹配项目名子串。
+    target matches a project name substring.
     """
     root = build_tree(tasks)
     for p in root.children:
@@ -124,7 +126,7 @@ def zoom_in(tasks: List[Task], target: str) -> Optional[Node]:
 
 
 def level_summary(tasks: List[Task], level: str) -> List[Node]:
-    """返回指定层级的扁平节点列表（按成本降序），用于表格展示。"""
+    """Flat list of nodes at a given level (cost-descending) for tabular display."""
     root = build_tree(tasks)
     if level == "portfolio":
         return [root]
@@ -136,4 +138,4 @@ def level_summary(tasks: List[Task], level: str) -> List[Node]:
     if level == "session":
         nodes = [c for p in root.children for tn in p.children for c in tn.children]
         return sorted(nodes, key=lambda n: n.cost_usd, reverse=True)
-    raise ValueError(f"未知层级: {level}（可选 {LEVELS}）")
+    raise ValueError(f"unknown level: {level} (choose from {LEVELS})")

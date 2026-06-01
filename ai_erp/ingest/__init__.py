@@ -1,4 +1,4 @@
-"""数据采集层：把 Claude Code 会话日志 + Git 提交读成 Dataset。"""
+"""Ingestion layer: read Claude Code session logs + Git commits into a Dataset."""
 from .claude_logs import (
     load_sessions_from_dir,
     load_sessions_from_jsonl,

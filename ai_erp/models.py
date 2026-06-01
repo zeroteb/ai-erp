@@ -1,8 +1,13 @@
-"""核心数据模型：会话(Session) / 提交(Commit) / 任务(Task) / 数据集(Dataset)。
+"""Core data models: Session / Commit / Task / Dataset.
 
-层级关系（也是 Zoom In/Out 的层级）：
-    Portfolio(全局) > Project(项目) > Task(任务) > Session(会话) > Turn(单轮)
-一个 Task 把"烧 token 的会话"和"落地的提交"绑在一起，是 ROI 计算的最小单元。
+Hierarchy (also the Zoom In/Out levels):
+    Portfolio > Project > Task > Session > Turn
+
+A Task binds the token-burning sessions to the commits they produced. It is the
+unit we attach *outcome context* to. We deliberately do NOT compute a synthetic
+"value score" — outcomes such as refactors, exploration, or reverted work all
+carry value that a naive metric would misjudge. We report what happened (cost +
+factual outcome) and leave the value judgment to a human.
 """
 from __future__ import annotations
 
@@ -16,7 +21,7 @@ from . import pricing
 
 
 # ---------------------------------------------------------------------------
-# 时间工具
+# Time helpers
 # ---------------------------------------------------------------------------
 def _parse_dt(value) -> Optional[datetime]:
     if value is None:
@@ -28,7 +33,7 @@ def _parse_dt(value) -> Optional[datetime]:
         dt = datetime.fromisoformat(s)
     except ValueError:
         return None
-    # 统一去掉 tzinfo，按 naive UTC 处理，避免比较时报错
+    # Normalize to naive UTC so comparisons never raise on mixed tz-awareness.
     if dt.tzinfo is not None:
         dt = dt.replace(tzinfo=None)
     return dt
@@ -39,7 +44,7 @@ def _dt_str(dt: Optional[datetime]) -> Optional[str]:
 
 
 # ---------------------------------------------------------------------------
-# Turn：单轮模型调用的 token 用量
+# Turn: token usage of a single model call
 # ---------------------------------------------------------------------------
 @dataclass
 class TurnUsage:
@@ -87,7 +92,7 @@ class TurnUsage:
 
 
 # ---------------------------------------------------------------------------
-# Session：一次 Claude Code 会话
+# Session: one Claude Code session
 # ---------------------------------------------------------------------------
 @dataclass
 class Session:
@@ -97,9 +102,9 @@ class Session:
     turns: List[TurnUsage] = field(default_factory=list)
     user_prompts: List[str] = field(default_factory=list)
     tool_calls: int = 0
-    # 失败/重试信号：工具报错、被打断、重复编辑同一文件等的计数
+    # Friction signal: tool errors, interruptions, repeated edits to the same file.
     retries: int = 0
-    # 可选：来自 Claude Code header / commit trailer 的任务标识
+    # Optional task identity from a Claude Code header / commit trailer.
     task_id: Optional[str] = None
     task_title: Optional[str] = None
 
@@ -135,7 +140,7 @@ class Session:
 
     @property
     def dominant_model(self) -> str:
-        """按花费最大的模型作为该会话的主力模型。"""
+        """The model that accounts for the most spend in this session."""
         spend: dict = {}
         for t in self.turns:
             spend[t.model] = spend.get(t.model, 0.0) + t.cost_usd
@@ -176,7 +181,7 @@ class Session:
 
 
 # ---------------------------------------------------------------------------
-# Commit：一次 Git 提交（实际产出信号）
+# Commit: a single Git commit (the real outcome signal)
 # ---------------------------------------------------------------------------
 @dataclass
 class Commit:
@@ -188,8 +193,8 @@ class Commit:
     deletions: int = 0
     files_changed: int = 0
     project: str = ""
-    reverted: bool = False  # 该提交后来是否被 revert 掉
-    session_id: Optional[str] = None  # commit trailer 里带的会话/任务标识
+    reverted: bool = False  # whether this commit was later reverted
+    session_id: Optional[str] = None  # session/task id carried in a commit trailer
 
     @property
     def churn(self) -> int:
@@ -226,28 +231,39 @@ class Commit:
 
 
 # ---------------------------------------------------------------------------
-# Verdict：任务价值判定
+# Outcome: a FACTUAL description of what a task produced.
+# Not a value judgment — just context for a human to judge.
 # ---------------------------------------------------------------------------
-class Verdict(str, Enum):
-    HIGH_VALUE = "HIGH_VALUE"   # ROI 高
-    OK = "OK"                   # 正常
-    LOW_VALUE = "LOW_VALUE"     # 投入产出比偏低
-    ZERO_VALUE = "ZERO_VALUE"   # 完全没价值：烧了钱没有任何存活产出
-    NEGATIVE = "NEGATIVE"       # 负价值：产出被回滚 / 纯抖动
+class Outcome(str, Enum):
+    SHIPPED = "SHIPPED"        # produced commits that are still in the tree
+    REVERTED = "REVERTED"      # produced commits, but they were reverted
+    NO_OUTPUT = "NO_OUTPUT"    # spent cost and ran tools, but nothing landed
+    QA_ONLY = "QA_ONLY"        # no tool calls — a question/answer session
+    NEGLIGIBLE = "NEGLIGIBLE"  # spend below the floor; not worth analyzing
 
     @property
-    def emoji(self) -> str:
+    def marker(self) -> str:
         return {
-            "HIGH_VALUE": "🟢",
-            "OK": "🟢",
-            "LOW_VALUE": "🟡",
-            "ZERO_VALUE": "⚫",
-            "NEGATIVE": "🔴",
+            "SHIPPED": "🟢",
+            "REVERTED": "🔄",
+            "NO_OUTPUT": "⚫",
+            "QA_ONLY": "💬",
+            "NEGLIGIBLE": "·",
+        }[self.value]
+
+    @property
+    def label(self) -> str:
+        return {
+            "SHIPPED": "shipped",
+            "REVERTED": "reverted",
+            "NO_OUTPUT": "no recorded outcome",
+            "QA_ONLY": "Q&A only",
+            "NEGLIGIBLE": "negligible spend",
         }[self.value]
 
 
 # ---------------------------------------------------------------------------
-# Task：把会话 + 提交绑在一起的 ROI 单元
+# Task: binds sessions to the commits they produced
 # ---------------------------------------------------------------------------
 @dataclass
 class Task:
@@ -256,13 +272,12 @@ class Task:
     project: str = ""
     sessions: List[Session] = field(default_factory=list)
     commits: List[Commit] = field(default_factory=list)
-    # 由分析阶段回填的派生字段
-    value_score: float = 0.0
+    # Fields filled in by the analysis stage.
     difficulty: str = ""
-    verdict: Optional[Verdict] = None
+    outcome: Optional[Outcome] = None
     notes: List[str] = field(default_factory=list)
 
-    # --- 成本侧 ---
+    # --- cost side ---
     @property
     def cost_usd(self) -> float:
         return sum(s.cost_usd for s in self.sessions)
@@ -291,15 +306,27 @@ class Task:
                 spend[t.model] = spend.get(t.model, 0.0) + t.cost_usd
         return max(spend, key=spend.get) if spend else ""
 
-    # --- 产出侧 ---
+    # --- outcome side (facts only) ---
     @property
     def landed_commits(self) -> List[Commit]:
-        """存活的提交（没被 revert 也不是 revert 本身）。"""
+        """Commits still in the tree (not reverted, and not reverts themselves)."""
         return [c for c in self.commits if not c.reverted and not c.is_revert]
+
+    @property
+    def reverted_commits(self) -> List[Commit]:
+        return [c for c in self.commits if c.reverted]
 
     @property
     def files_touched(self) -> int:
         return sum(c.files_changed for c in self.landed_commits)
+
+    @property
+    def insertions(self) -> int:
+        return sum(c.insertions for c in self.landed_commits)
+
+    @property
+    def deletions(self) -> int:
+        return sum(c.deletions for c in self.landed_commits)
 
     @property
     def churn(self) -> int:
@@ -309,15 +336,9 @@ class Task:
     def has_output(self) -> bool:
         return len(self.landed_commits) > 0
 
-    # --- ROI ---
     @property
-    def roi(self) -> float:
-        """每美元产出的价值点。成本为 0 时返回 0 避免除零。"""
-        c = self.cost_usd
-        return self.value_score / c if c > 0 else 0.0
-
-    @property
-    def cost_per_commit(self) -> float:
+    def cost_per_landed_commit(self) -> float:
+        """Factual context: dollars spent per surviving commit."""
         n = len(self.landed_commits)
         return self.cost_usd / n if n else float("inf")
 
@@ -333,9 +354,8 @@ class Task:
             "project": self.project,
             "sessions": [s.to_dict() for s in self.sessions],
             "commits": [c.to_dict() for c in self.commits],
-            "value_score": self.value_score,
             "difficulty": self.difficulty,
-            "verdict": self.verdict.value if self.verdict else None,
+            "outcome": self.outcome.value if self.outcome else None,
             "notes": self.notes,
         }
 
@@ -347,15 +367,14 @@ class Task:
             project=d.get("project", ""),
             sessions=[Session.from_dict(s) for s in d.get("sessions", [])],
             commits=[Commit.from_dict(c) for c in d.get("commits", [])],
-            value_score=float(d.get("value_score", 0.0)),
             difficulty=d.get("difficulty", ""),
-            verdict=Verdict(d["verdict"]) if d.get("verdict") else None,
+            outcome=Outcome(d["outcome"]) if d.get("outcome") else None,
             notes=list(d.get("notes", [])),
         )
 
 
 # ---------------------------------------------------------------------------
-# Dataset：一批 Session + Commit，分析的入口
+# Dataset: a batch of sessions + commits — the entry point for analysis
 # ---------------------------------------------------------------------------
 @dataclass
 class Dataset:
@@ -378,7 +397,7 @@ class Dataset:
 
 def within(commit_ts: Optional[datetime], start: Optional[datetime],
            end: Optional[datetime], grace_min: int = 30) -> bool:
-    """提交时间是否落在会话时间窗（含尾部宽限）内。"""
+    """Whether a commit timestamp falls inside a session window (+ trailing grace)."""
     if commit_ts is None or start is None or end is None:
         return False
     return start - timedelta(minutes=5) <= commit_ts <= end + timedelta(minutes=grace_min)

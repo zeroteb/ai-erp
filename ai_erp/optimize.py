@@ -1,19 +1,20 @@
-"""成本优化 (2)：分析高消耗任务，找优化空间并给出可执行的 prompt/建议。
+"""Cost optimization (2): analyze high-consumption tasks and produce actionable
+prompts/suggestions.
 
-针对每个高消耗任务跑一组"规则探针"，命中就产出一条带改进 prompt 的建议。
-覆盖几类典型浪费：
-  - 缓存命中率低（context 没复用，反复重读）
-  - 输出 token 暴涨（让模型整篇重写而不是给 diff）
-  - 工具调用/重试过多（需求不清导致来回试探）
-  - 难度低却用贵模型（转交 tiering 处理）
-  - 零价值/负价值（转交 valuecheck，这里只汇总）
+For each high-cost task we run a set of rule "probes"; each hit yields one
+suggestion with a ready-to-use improvement prompt. Covered waste patterns:
+  - low cache hit rate (context not reused, re-read repeatedly)
+  - output token blow-up (model rewriting whole files instead of diffs)
+  - too many tool calls / retries (unclear spec -> trial and error)
+  - low difficulty on an expensive model (delegated to tiering)
+  - no recorded outcome (delegated to outcomes; summarized here)
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import List
 
-from .models import Task, Verdict
+from .models import Outcome, Task
 from .tiering import recommend_downgrades
 
 
@@ -22,7 +23,7 @@ class Suggestion:
     code: str
     title: str
     detail: str
-    prompt: str = ""           # 可直接复制给 Claude Code 用的改进指令
+    prompt: str = ""           # paste-ready improvement instruction for Claude Code
     est_savings_usd: float = 0.0
 
 
@@ -37,8 +38,8 @@ class TaskOptimization:
 
 
 def _cache_stats(task: Task):
-    fresh = 0   # input + cache_write（首次读入 context 的代价）
-    reread = 0  # cache_read（命中缓存）
+    fresh = 0   # input + cache_write (cost of loading context the first time)
+    reread = 0  # cache_read (cache hits)
     output = 0
     for s in task.sessions:
         for t in s.turns:
@@ -52,59 +53,64 @@ def analyze_task(task: Task) -> TaskOptimization:
     opt = TaskOptimization(task=task)
     fresh, reread, output = _cache_stats(task)
 
-    # 1) 缓存命中率低：大量重复读入而非命中缓存
+    # 1) Low cache hit rate: lots of re-reading instead of cache hits.
     read_total = fresh + reread
     if read_total > 0:
         hit = reread / read_total
         if read_total > 50_000 and hit < 0.3:
             opt.suggestions.append(Suggestion(
                 code="LOW_CACHE_HIT",
-                title="缓存命中率低，context 在反复重读",
-                detail=f"输入侧 {read_total:,} tokens，命中率仅 {hit*100:.0f}%。",
+                title="Low cache hit rate — context is being re-read",
+                detail=f"{read_total:,} input tokens, only {hit*100:.0f}% from cache.",
                 prompt=(
-                    "把稳定不变的背景（架构说明、规范、长文件）放在对话最前面并保持不动，"
-                    "只在末尾追加新增量；不要每轮粘贴整个文件，改用文件引用或只贴改动片段。"
+                    "Put stable background (architecture notes, conventions, long files) "
+                    "at the very top of the conversation and keep it unchanged; only append "
+                    "new deltas at the end. Don't re-paste whole files each turn — reference "
+                    "files or paste just the changed snippets."
                 ),
                 est_savings_usd=round(task.cost_usd * 0.15, 4),
             ))
 
-    # 2) 输出 token 暴涨：可能在让模型整篇重写
+    # 2) Output token blow-up: likely rewriting whole files.
     if output > 20_000:
         opt.suggestions.append(Suggestion(
             code="HIGH_OUTPUT",
-            title="输出 token 偏高，疑似整篇重写",
-            detail=f"累计输出 {output:,} tokens。",
+            title="High output tokens — likely full rewrites",
+            detail=f"{output:,} output tokens total.",
             prompt=(
-                "要求只输出 unified diff / 受影响的最小代码块，"
-                "并明确‘不要复述未改动的代码’；需要解释时单独简短给出。"
+                "Ask for a unified diff / only the smallest affected code blocks, and state "
+                "explicitly 'do not repeat unchanged code'. Request explanations separately "
+                "and briefly."
             ),
             est_savings_usd=round(task.cost_usd * 0.12, 4),
         ))
 
-    # 3) 工具调用 / 重试过多：需求不清导致来回试探
+    # 3) Excessive tool calls / retries: trial and error from an unclear spec.
     if task.tool_calls >= 25 or task.retries >= 3:
         opt.suggestions.append(Suggestion(
             code="EXCESSIVE_ITERATION",
-            title="工具调用/重试过多，来回试探",
-            detail=f"{task.tool_calls} 次工具调用、{task.retries} 次报错重试。",
+            title="Excessive tool calls/retries — trial and error",
+            detail=f"{task.tool_calls} tool calls, {task.retries} error retries.",
             prompt=(
-                "开工前先让模型用 3-5 条要点复述需求与验收标准并确认，"
-                "再一次性给出涉及的文件清单；先出方案、确认后再改代码，减少试错回合。"
+                "Before starting, have the model restate the requirement and acceptance "
+                "criteria in 3-5 bullets and confirm, then list all files it will touch up "
+                "front. Get the plan approved before editing code to cut iteration rounds."
             ),
             est_savings_usd=round(task.cost_usd * 0.20, 4),
         ))
 
-    # 4) 零价值/负价值：最该砍的成本
-    if task.verdict in (Verdict.ZERO_VALUE, Verdict.NEGATIVE):
+    # 4) No recorded outcome: the spend most worth reviewing.
+    if task.outcome == Outcome.NO_OUTPUT:
         opt.suggestions.append(Suggestion(
-            code="NO_VALUE",
-            title="本次投入没有沉淀价值",
-            detail=f"判定 {task.verdict.value}，花费 ${task.cost_usd:.2f}。",
+            code="NO_OUTCOME",
+            title="No recorded outcome to review",
+            detail=f"Outcome {task.outcome.value}, ${task.cost_usd:.2f} spent.",
             prompt=(
-                "这类任务先用最便宜模型做‘可行性/方向’预研，确认有价值再投入；"
-                "或拆成更小、可验收的子任务，避免一口气烧在没结果的方向上。"
+                "For this kind of task, scope a feasibility/direction probe on the cheapest "
+                "model first and only invest further once there's a clear result; or split it "
+                "into smaller, verifiable subtasks so spend doesn't pile up on a dead end."
             ),
-            est_savings_usd=round(task.cost_usd, 4),  # 理论上全可省
+            est_savings_usd=round(task.cost_usd, 4),  # in principle all reviewable
         ))
 
     return opt
@@ -117,22 +123,22 @@ def high_consumption_tasks(tasks: List[Task], top: int = 10,
 
 
 def optimize(tasks: List[Task], top: int = 10) -> List[TaskOptimization]:
-    """对高消耗任务批量分析，只返回有可行建议的。"""
+    """Analyze the top high-consumption tasks; return only those with suggestions."""
     results = []
     for t in high_consumption_tasks(tasks, top=top):
         opt = analyze_task(t)
         if opt.suggestions:
             results.append(opt)
-    # 叠加降配建议带来的节省（来自 tiering），并入对应任务
+    # Fold in downgrade savings (from tiering) onto the matching task.
     downgrades = {r.task.id: r for r in recommend_downgrades(tasks)}
     for opt in results:
         r = downgrades.get(opt.task.id)
         if r and not any(s.code == "DOWNGRADE_MODEL" for s in opt.suggestions):
             opt.suggestions.append(Suggestion(
                 code="DOWNGRADE_MODEL",
-                title="可换更便宜的模型",
+                title="A cheaper model would do",
                 detail=r.rationale,
-                prompt=f"该类任务默认改用 {r.suggested_model} 模型执行。",
+                prompt=f"Run this kind of task on {r.suggested_model} by default.",
                 est_savings_usd=r.est_savings_usd,
             ))
     return sorted(results, key=lambda o: o.est_savings_usd, reverse=True)

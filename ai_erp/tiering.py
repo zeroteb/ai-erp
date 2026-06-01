@@ -1,10 +1,13 @@
-"""任务分级 (3a)：评估任务难度，判断能否换更便宜的模型。
+"""Task tiering (3a): grade task difficulty and judge whether a cheaper model
+would do.
 
-难度由"客观信号"打分（不看用了哪个模型，避免循环论证）：
-  - 输出 token 量、工具调用次数、改动文件数、改动行数
-  - 重试/报错次数（卡壳程度）、prompt 长度（需求复杂度）
-分四档 T1(琐碎) / T2(简单) / T3(中等) / T4(复杂)。
-若任务难度 ≤ T2 却用了 premium 档模型 -> 建议降配，并估算可省金额。
+Difficulty is scored from *objective* signals (not from which model was used,
+to avoid circular reasoning):
+  - output tokens, tool-call count, files touched, lines changed
+  - retries/errors (how stuck it got), prompt length (spec complexity)
+Graded into T1 (trivial) / T2 (easy) / T3 (medium) / T4 (hard).
+If a task is graded <= T2 but ran on a premium-tier model, we suggest a
+downgrade and estimate the saving.
 """
 from __future__ import annotations
 
@@ -15,17 +18,17 @@ from . import pricing
 from .models import Task
 
 TIERS = ["T1", "T2", "T3", "T4"]
-TIER_NAME = {"T1": "琐碎", "T2": "简单", "T3": "中等", "T4": "复杂"}
+TIER_NAME = {"T1": "trivial", "T2": "easy", "T3": "medium", "T4": "hard"}
 
 
 def difficulty_points(task: Task) -> float:
-    """把多种信号汇成一个难度分（无上限，后面再分档）。"""
+    """Combine several signals into one difficulty score (binned later)."""
     pts = 0.0
-    pts += task.output_tokens / 1500.0          # 每 1.5k 输出 +1
+    pts += task.output_tokens / 1500.0          # +1 per 1.5k output tokens
     pts += task.tool_calls * 0.7
     pts += task.files_touched * 1.2
-    pts += task.churn / 120.0                    # 每 120 改动行 +1
-    pts += task.retries * 1.5                    # 卡壳显著加难度
+    pts += task.churn / 120.0                    # +1 per 120 changed lines
+    pts += task.retries * 1.5                    # getting stuck adds difficulty
     pts += min(task.sessions and
                sum(s.prompt_chars for s in task.sessions) / 1600.0 or 0, 5)
     return round(pts, 2)
@@ -54,7 +57,7 @@ class Recommendation:
 
 
 def _est_savings(task: Task, target_key: str) -> float:
-    """把当前各轮 token 按目标模型价格重算，估算节省额。"""
+    """Re-price the same token usage at the target model to estimate the saving."""
     cur = task.cost_usd
     new = 0.0
     for s in task.sessions:
@@ -73,7 +76,7 @@ def annotate_difficulty(tasks: List[Task]) -> List[Task]:
 
 
 def recommend_downgrades(tasks: List[Task]) -> List[Recommendation]:
-    """找出"难度低却用贵模型"的任务，给降配建议。"""
+    """Find low-difficulty tasks running on an expensive model and suggest a downgrade."""
     recs: List[Recommendation] = []
     for t in tasks:
         if not t.sessions:
@@ -82,7 +85,7 @@ def recommend_downgrades(tasks: List[Task]) -> List[Recommendation]:
         model = t.dominant_model
         tier = pricing.model_tier(model)
         cheaper = pricing.cheaper_alternative(model)
-        # 难度 T1/T2 且当前不是经济档 -> 可降配
+        # Difficulty T1/T2 and currently not the economy tier -> downgradable.
         if diff in ("T1", "T2") and cheaper is not None:
             savings = _est_savings(t, cheaper)
             recs.append(Recommendation(
@@ -93,9 +96,9 @@ def recommend_downgrades(tasks: List[Task]) -> List[Recommendation]:
                 difficulty=diff,
                 est_savings_usd=savings,
                 rationale=(
-                    f"难度仅 {diff}({TIER_NAME[diff]})，却用了 {tier} 档模型；"
-                    f"换 {cheaper} 预计省 ${savings:.3f}（约 "
-                    f"{(savings / t.cost_usd * 100) if t.cost_usd else 0:.0f}%）。"
+                    f"Difficulty is only {diff} ({TIER_NAME[diff]}) but it ran on a "
+                    f"{tier}-tier model; switching to {cheaper} saves ~${savings:.3f} "
+                    f"(~{(savings / t.cost_usd * 100) if t.cost_usd else 0:.0f}%)."
                 ),
             ))
     return sorted(recs, key=lambda r: r.est_savings_usd, reverse=True)

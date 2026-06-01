@@ -23,11 +23,11 @@
         }
       ],
       "user_prompts": [
-        "实现 OAuth 登录，包含 token 刷新和单元测试"
+        "Implement OAuth login with token refresh and unit tests"
       ],
       "tool_calls": 14,
       "retries": 0,
-      "task_title": "实现 OAuth 登录功能",
+      "task_title": "Implement OAuth login",
       "task_id": "feat-auth-001"
     },
     {
@@ -61,11 +61,11 @@
         }
       ],
       "user_prompts": [
-        "把整个 REST 层重写成 GraphQL，先探索一下可行性"
+        "Rewrite the whole REST layer as GraphQL; explore feasibility first"
       ],
       "tool_calls": 38,
       "retries": 4,
-      "task_title": "把 REST 全量改写成 GraphQL(探索)",
+      "task_title": "Rewrite REST as GraphQL (exploration)",
       "task_id": "explore-graphql-bad"
     },
     {
@@ -83,11 +83,11 @@
         }
       ],
       "user_prompts": [
-        "重构缓存层"
+        "Refactor the cache layer"
       ],
       "tool_calls": 10,
       "retries": 0,
-      "task_title": "重构缓存层",
+      "task_title": "Refactor cache layer",
       "task_id": "risky-refactor"
     },
     {
@@ -105,11 +105,11 @@
         }
       ],
       "user_prompts": [
-        "把 README 里的错别字改一下"
+        "Fix a typo in the README"
       ],
       "tool_calls": 2,
       "retries": 0,
-      "task_title": "修正 README 错别字",
+      "task_title": "Fix README typo",
       "task_id": "typo-fix-0"
     },
     {
@@ -127,11 +127,11 @@
         }
       ],
       "user_prompts": [
-        "把 README 里的错别字改一下"
+        "Fix a typo in the README"
       ],
       "tool_calls": 2,
       "retries": 0,
-      "task_title": "修正 README 错别字",
+      "task_title": "Fix README typo",
       "task_id": "typo-fix-1"
     },
     {
@@ -149,11 +149,11 @@
         }
       ],
       "user_prompts": [
-        "跑一下测试，修掉 failing 的用例"
+        "Run the tests and fix the failing cases"
       ],
       "tool_calls": 6,
       "retries": 0,
-      "task_title": "跑测试并修复 failing 用例",
+      "task_title": "Run tests and fix failing cases",
       "task_id": "run-tests-haiku-0"
     },
     {
@@ -171,11 +171,11 @@
         }
       ],
       "user_prompts": [
-        "跑一下测试，修掉 failing 的用例"
+        "Run the tests and fix the failing cases"
       ],
       "tool_calls": 6,
       "retries": 0,
-      "task_title": "跑测试并修复 failing 用例",
+      "task_title": "Run tests and fix failing cases",
       "task_id": "run-tests-haiku-1"
     },
     {
@@ -193,11 +193,11 @@
         }
       ],
       "user_prompts": [
-        "跑一下测试，修掉 failing 的用例"
+        "Run the tests and fix the failing cases"
       ],
       "tool_calls": 6,
       "retries": 0,
-      "task_title": "跑测试并修复 failing 用例",
+      "task_title": "Run tests and fix failing cases",
       "task_id": "run-tests-haiku-2"
     },
     {
@@ -215,11 +215,11 @@
         }
       ],
       "user_prompts": [
-        "跑一下测试，修掉 failing 的用例"
+        "Run the tests and fix the failing cases"
       ],
       "tool_calls": 6,
       "retries": 0,
-      "task_title": "跑测试并修复 failing 用例",
+      "task_title": "Run tests and fix failing cases",
       "task_id": "run-tests-sonnet-3"
     },
     {
@@ -237,11 +237,11 @@
         }
       ],
       "user_prompts": [
-        "跑一下测试，修掉 failing 的用例"
+        "Run the tests and fix the failing cases"
       ],
       "tool_calls": 6,
       "retries": 0,
-      "task_title": "跑测试并修复 failing 用例",
+      "task_title": "Run tests and fix failing cases",
       "task_id": "run-tests-sonnet-4"
     },
     {
@@ -259,11 +259,11 @@
         }
       ],
       "user_prompts": [
-        "跑一下测试，修掉 failing 的用例"
+        "Run the tests and fix the failing cases"
       ],
       "tool_calls": 6,
       "retries": 0,
-      "task_title": "跑测试并修复 failing 用例",
+      "task_title": "Run tests and fix failing cases",
       "task_id": "run-tests-sonnet-5"
     }
   ],

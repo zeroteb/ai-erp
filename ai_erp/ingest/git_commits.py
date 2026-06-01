@@ -1,9 +1,9 @@
-"""从 Git 仓库读取提交，作为"实际产出"信号。
+"""Read commits from a Git repo as the "actual result" signal.
 
-用 `git log --numstat` 拿到每个提交的增删行数、文件数、作者、时间和 message。
-另外解析两种关联线索：
-  - message 里的 revert 关系（判断产出是否被回滚）
-  - commit trailer 里的会话/任务标识（如 `Session-Id:` / `Claude-Session:`）
+`git log --numstat` gives per-commit insertions/deletions, file count, author,
+time and message. We also parse two linking hints:
+  - revert relationships in the message (did the work get reverted?)
+  - a session/task id in a commit trailer (e.g. `Session-Id:` / `Claude-Session:`)
 """
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from typing import List, Optional
 
 from ..models import Commit, _parse_dt
 
-# 用不可见字符做字段分隔，避免 message 里出现分隔符导致解析错位
+# Use control chars as field separators so a message can't break parsing.
 _SEP = "\x1f"
 _REC = "\x1e"
 _FORMAT = _SEP.join(["%H", "%an", "%aI", "%B"]) + _REC
@@ -43,10 +43,10 @@ def _run_git(repo: Path, args: List[str]) -> Optional[str]:
 def load_commits_from_git(repo: Path, since: Optional[str] = None,
                           author: Optional[str] = None,
                           max_count: Optional[int] = None) -> List[Commit]:
-    """读取一个仓库的提交历史。
+    """Read a repo's commit history.
 
-    since: git 风格时间，如 "30 days ago" / "2026-01-01"。
-    author: 作者过滤。
+    since: git-style time, e.g. "30 days ago" / "2026-01-01".
+    author: author filter.
     """
     repo = Path(repo)
     project = repo.name
@@ -107,7 +107,7 @@ def load_commits_from_git(repo: Path, since: Optional[str] = None,
             session_id=session_id,
         ))
 
-    # 回填 reverted 标记：被某个 revert 提交点名的目标，标记为已回滚
+    # Backfill the reverted flag: any commit named by a revert is marked reverted.
     for c in commits:
         if any(c.sha.startswith(t) or t.startswith(c.sha[:7]) for t in reverted_targets):
             c.reverted = True
@@ -116,7 +116,7 @@ def load_commits_from_git(repo: Path, since: Optional[str] = None,
 
 
 def load_commits_from_json(path: Path) -> List[Commit]:
-    """从预导出的 JSON 读提交（便于离线/测试）。"""
+    """Read commits from a pre-exported JSON (handy for offline/tests)."""
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     items = data.get("commits", data) if isinstance(data, dict) else data
     return [Commit.from_dict(c) for c in items]

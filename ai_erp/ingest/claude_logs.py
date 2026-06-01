@@ -1,12 +1,13 @@
-"""解析 Claude Code 会话日志（~/.claude/projects/<proj>/<session>.jsonl）。
+"""Parse Claude Code session logs (~/.claude/projects/<proj>/<session>.jsonl).
 
-每个 .jsonl 文件是一次会话，逐行是一个事件。我们关心：
-  - assistant 事件里的 message.usage（token 用量）和 message.model
-  - user 事件里的文本（prompt，用于难度评估）
-  - tool_use / tool_result（工具调用次数、报错重试信号）
+Each .jsonl file is one session; each line is one event. We care about:
+  - assistant events: message.usage (token counts) and message.model
+  - user events: the text (prompt; used for difficulty grading)
+  - tool_use / tool_result (tool-call count, error/retry signal)
 
-解析是"尽力而为"的：字段缺失/格式异动都跳过，不让单条坏数据搞崩整批。
-不同 Claude Code 版本字段略有差异，这里对常见几种写法都做了兼容。
+Parsing is best-effort: missing fields or bad lines are skipped so one bad
+record can't break a whole batch. Field names vary slightly across Claude Code
+versions, so several common shapes are handled.
 """
 from __future__ import annotations
 
@@ -19,7 +20,7 @@ from ..models import Session, TurnUsage, _parse_dt
 
 
 def default_claude_dir() -> Path:
-    """Claude Code 默认日志根目录。"""
+    """Claude Code's default log root."""
     return Path(os.path.expanduser("~/.claude/projects"))
 
 
@@ -33,7 +34,7 @@ def _extract_usage(usage: dict) -> Dict[str, int]:
 
 
 def _content_text(content) -> str:
-    """把 message.content 抽成纯文本（兼容 str 和 block 列表）。"""
+    """Extract plain text from message.content (handles str and block lists)."""
     if isinstance(content, str):
         return content
     if isinstance(content, list):
@@ -63,7 +64,7 @@ def _has_tool_error(content) -> bool:
 
 
 def parse_session_file(path: Path) -> Optional[Session]:
-    """解析单个会话 jsonl 文件。"""
+    """Parse a single session jsonl file."""
     session_id = path.stem
     project = path.parent.name
     cwd = ""
@@ -94,7 +95,7 @@ def parse_session_file(path: Path) -> Optional[Session]:
             cwd = ev["cwd"]
         if ev.get("sessionId"):
             session_id = ev["sessionId"]
-        # Claude Code header / 自定义元数据里可能带任务标识
+        # A Claude Code header / custom metadata may carry a task identity.
         meta = ev.get("meta") or ev.get("metadata") or {}
         if isinstance(meta, dict):
             task_id = task_id or meta.get("task_id") or meta.get("taskId")
@@ -109,7 +110,7 @@ def parse_session_file(path: Path) -> Optional[Session]:
             text = _content_text(content)
             if text.strip():
                 prompts.append(text.strip())
-            # 工具返回的报错也计一次"重试压力"
+            # A tool error also counts as one unit of "retry pressure".
             if _has_tool_error(content):
                 retries += 1
         elif etype == "assistant":
@@ -146,9 +147,9 @@ def load_sessions_from_jsonl(paths: Iterable[Path]) -> List[Session]:
 
 def load_sessions_from_dir(root: Optional[Path] = None,
                            project: Optional[str] = None) -> List[Session]:
-    """递归读取 Claude 日志目录下所有会话。
+    """Recursively read all sessions under the Claude log directory.
 
-    project: 只读某个项目目录（按目录名匹配子串）。
+    project: only read a given project directory (substring match on its name).
     """
     root = Path(root) if root else default_claude_dir()
     if not root.exists():
