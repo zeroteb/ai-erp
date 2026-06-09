@@ -5,7 +5,7 @@ from pathlib import Path
 from ai_erp import pricing
 from ai_erp.analyze import analyze
 from ai_erp.models import Commit, Dataset, Outcome, Session, TurnUsage
-from ai_erp import outcomes, tiering, optimize, abtest, zoom
+from ai_erp import outcomes, tiering, optimize, abtest, zoom, effects
 
 SAMPLE = Path(__file__).resolve().parent.parent / "examples" / "sample_dataset.json"
 
@@ -65,13 +65,39 @@ def test_no_output_task_flagged():
     assert any(t.outcome == Outcome.NO_OUTPUT for t in tasks)
 
 
-def test_shipped_task_has_outcome_context():
+def test_shipped_task_has_outcome():
     tasks = analyze(_ds())
     auth = next(t for t in tasks if "OAuth" in t.title)
     assert auth.outcome == Outcome.SHIPPED
     assert auth.has_output
-    ctx = outcomes.outcome_context(auth)
-    assert "commit" in ctx and "$" in ctx
+
+
+# --- effects: described, not counted ---
+def test_effect_bullets_describe_without_counts():
+    tasks = analyze(_ds())
+    bullets = effects.effect_bullets(tasks)
+    assert bullets
+    text = "\n".join(bullets)
+    # Effects are described qualitatively; no "shipped: N" style counts.
+    assert "shipped:" not in text.lower()
+    assert "commits landed" not in text.lower()
+    # The OAuth spend's effect is described from its commit subjects.
+    assert any("OAuth" in b for b in bullets)
+    # Every bullet shows the money (cost) — the only thing we quantify.
+    assert all("$" in b for b in bullets)
+
+
+def test_no_outcome_effect_is_described():
+    tasks = analyze(_ds())
+    bullets = effects.effect_bullets(tasks)
+    assert any("nothing landed" in b for b in bullets)
+
+
+def test_zero_cost_excluded_from_effects():
+    tasks = analyze(_ds())
+    # An orphan revert with no spend should not appear as an "effect of money".
+    bullets = effects.effect_bullets(tasks)
+    assert all("$0.00" not in b for b in bullets)
 
 
 def test_reverted_task_is_neutral_not_penalized():
@@ -127,12 +153,27 @@ def test_abtest_picks_cheaper_winner():
 
 
 # --- zoom ---
-def test_zoom_levels_consistent():
+def test_zoom_cost_reconciles_across_levels():
     tasks = analyze(_ds())
     root = zoom.build_tree(tasks)
     proj_cost = sum(p.cost_usd for p in root.children)
     assert abs(root.cost_usd - proj_cost) < 1e-6
-    task_nodes = zoom.level_summary(tasks, "task")
-    assert abs(sum(n.cost_usd for n in task_nodes) - root.cost_usd) < 1e-6
-    # landed commits also reconcile across levels.
-    assert root.landed_commits == sum(p.landed_commits for p in root.children)
+    task_cost = sum(tn.cost_usd for p in root.children for tn in p.children)
+    assert abs(task_cost - root.cost_usd) < 1e-6
+
+
+def test_zoom_nodes_carry_effects_not_counts():
+    tasks = analyze(_ds())
+    root = zoom.build_tree(tasks)
+    # Every level exposes effect bullets and a cost — and no commit-count field.
+    assert root.effects
+    assert not hasattr(root, "landed_commits")
+    proj = root.children[0]
+    assert proj.effects
+
+
+def test_zoom_into_task_shows_commit_level_detail():
+    tasks = analyze(_ds())
+    node = zoom.zoom_in_task(tasks, "OAuth")
+    assert node is not None
+    assert any("✓" in b for b in node.effects)

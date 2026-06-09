@@ -337,12 +337,6 @@ class Task:
         return len(self.landed_commits) > 0
 
     @property
-    def cost_per_landed_commit(self) -> float:
-        """Factual context: dollars spent per surviving commit."""
-        n = len(self.landed_commits)
-        return self.cost_usd / n if n else float("inf")
-
-    @property
     def start(self) -> Optional[datetime]:
         ts = [s.start for s in self.sessions if s.start]
         return min(ts) if ts else None
